@@ -44,6 +44,15 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
   const activeAudioSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextPlayTimeRef = useRef(0);
   const isPausedRef = useRef<boolean>(false);
+  const isConnectedRef = useRef<boolean>(false);
+  const isConnectingRef = useRef<boolean>(false);
+  const transcriptRef = useRef<TranscriptEntry[]>([]);
+
+  useEffect(() => {
+    isConnectedRef.current = state.isConnected;
+    isConnectingRef.current = state.isConnecting;
+    transcriptRef.current = state.transcript;
+  }, [state.isConnected, state.isConnecting, state.transcript]);
 
   const addSystemMessage = useCallback((text: string) => {
     const timestamp = new Date().toLocaleTimeString();
@@ -93,7 +102,9 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
       sessionRef.current = null;
     }
     if (workletNodeRef.current) {
-      workletNodeRef.current.disconnect();
+      try {
+        workletNodeRef.current.disconnect();
+      } catch (e) {}
       workletNodeRef.current = null;
     }
     if (streamRef.current) {
@@ -117,6 +128,9 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
       outputAudioContextRef.current = null;
     }
     audioDestinationRef.current = null;
+
+    isConnectedRef.current = false;
+    isConnectingRef.current = false;
 
     setState(prev => ({ 
       ...prev, 
@@ -177,17 +191,21 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
   }, []);
 
   const connect = useCallback(async (overrideVoiceName?: string) => {
-    if (state.isConnected || state.isConnecting) return;
+    if (isConnectedRef.current || isConnectingRef.current) return;
 
     const voiceToUse = overrideVoiceName || defaultVoiceName;
 
+    isConnectingRef.current = true;
     setState(prev => ({ ...prev, isConnecting: true, error: null }));
     addSystemMessage("Connecting to Gemini Live API...");
 
     try {
-      const ai = new GoogleGenAI({ 
-        apiKey: process.env.GEMINI_API_KEY
-      });
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        throw new Error("GEMINI_API_KEY is required to connect to Gemini Live API.");
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
       
       audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)({
         sampleRate: 16000, 
@@ -246,6 +264,8 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
             callbacks: {
               onopen: () => {
                 console.log("Live connection opened with model:", modelCandidate);
+                isConnectedRef.current = true;
+                isConnectingRef.current = false;
                 setState(prev => ({ ...prev, isConnected: true, isConnecting: false }));
                 addSystemMessage("Session active. Sabrina is listening.");
                 
@@ -386,7 +406,7 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
               onerror: (e) => {
                 console.error("Live error", e);
                 addSystemMessage("Connection issue encountered.");
-                setState(prev => ({ ...prev, error: "Connection error. Please try reconnecting." }));
+                setState(prev => ({ ...prev, error: "Connection error. Please check your API key and permissions." }));
                 cleanup();
               }
             },
@@ -396,7 +416,6 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
                 voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceToUse } },
               },
               systemInstruction: systemInstruction ? { parts: [{ text: systemInstruction }] } : undefined,
-              tools: [{ googleSearch: {} }],
               outputAudioTranscription: {},
               inputAudioTranscription: {},
             }
@@ -419,10 +438,11 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
     } catch (err) {
       console.error(err);
       addSystemMessage(`Connection failed: ${(err as Error).message}`);
+      isConnectingRef.current = false;
       setState(prev => ({ ...prev, isConnecting: false, error: (err as Error).message }));
       cleanup();
     }
-  }, [state.isConnected, state.isConnecting, cleanup, playAudioChunk, systemInstruction, addSystemMessage]);
+  }, [defaultVoiceName, cleanup, playAudioChunk, systemInstruction, addSystemMessage]);
 
   useEffect(() => {
     return () => cleanup();

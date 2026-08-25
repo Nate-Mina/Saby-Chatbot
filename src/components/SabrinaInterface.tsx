@@ -1,11 +1,12 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Mic, MicOff, Shield, Heart, AlertTriangle, MessageSquare, History, X, Trash2, Clock, LogIn, LogOut, User as UserIcon, Send, Paperclip, Camera, CameraOff, Download, FileText, RefreshCw, Video, Eye, Copy, Check, Pause, Play, Volume2 } from 'lucide-react';
-import { useLiveAPI } from '../hooks/useLiveAPI';
+import { useLiveAPI, TranscriptEntry } from '../hooks/useLiveAPI';
 import { auth, db, signInWithGoogle, signOut } from '../lib/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { collection, query, where, orderBy, onSnapshot, addDoc, deleteDoc, doc, serverTimestamp, getDocFromServer } from 'firebase/firestore';
 import { SabrinaAvatar } from './SabrinaAvatar';
+import { geminiSabrinaService } from '../services/geminiSabrinaService';
 
 const FormattedMessageText: React.FC<{ text: string; isUser: boolean }> = ({ text, isUser }) => {
   if (isUser) {
@@ -297,6 +298,10 @@ const Tooltip: React.FC<{ icon: React.ReactNode; label: string }> = ({ icon, lab
 );
 
 export const SabrinaInterface: React.FC = () => {
+  const sabrinaInstruction = React.useMemo(() => {
+    return geminiSabrinaService.getSystemInstruction('Nate');
+  }, []);
+
   const { 
     isConnected, 
     isConnecting, 
@@ -315,7 +320,7 @@ export const SabrinaInterface: React.FC = () => {
     downloadAudioRecording,
     downloadTranscript,
     clearTranscript
-  } = useLiveAPI(SABRINA_INSTRUCTION, 'Aoede');
+  } = useLiveAPI(sabrinaInstruction, 'Aoede');
 
   const [selectedVoice, setSelectedVoice] = React.useState<string>('Aoede');
   const [inputText, setInputText] = React.useState('');
@@ -455,23 +460,36 @@ export const SabrinaInterface: React.FC = () => {
     else setMood('Wary');
   }, [transcript]);
 
+  const processedTriggerIndexRef = React.useRef<number>(-1);
+  const lastSavedLengthRef = React.useRef<number>(0);
+  const wasConnectedRef = React.useRef<boolean>(false);
+  const transcriptRef = React.useRef<TranscriptEntry[]>([]);
+
+  React.useEffect(() => {
+    transcriptRef.current = transcript;
+  }, [transcript]);
+
   // Trigger Detection & Visual Flashbacks
   React.useEffect(() => {
     if (transcript.length === 0) return;
-    const lastMessage = transcript[transcript.length - 1];
+    const lastIndex = transcript.length - 1;
+    if (lastIndex === processedTriggerIndexRef.current) return;
     
-    if (lastMessage.role === 'user' && !lastMessage.text.startsWith('(')) {
+    const lastMessage = transcript[lastIndex];
+    if (lastMessage && lastMessage.role === 'user' && !lastMessage.text.startsWith('(')) {
       const text = lastMessage.text.toLowerCase();
       const triggers = ['tommy', 'traffick', 'dad', 'cocaine', 'coke', 'dope', 'kill yourself'];
       
       if (triggers.some(t => text.includes(t))) {
+        processedTriggerIndexRef.current = lastIndex;
         setIsFlashback(true);
         setIntensity(1.0);
         setMood('Hyper-vigilant');
         
         sendText("(AI Directive: TRAUMA TRIGGER DETECTED. You are now having a graphic, visceral sensory flashback. Describe the smells, sounds, and physical sensations of the memory with overwhelming detail before your trauma response (fear/anger/shutdown) fully takes over. Be overly graphic to emphasize your scarring.)");
         
-        setTimeout(() => setIsFlashback(false), 5000);
+        const timeout = setTimeout(() => setIsFlashback(false), 5000);
+        return () => clearTimeout(timeout);
       }
     }
   }, [transcript, sendText]);
@@ -547,18 +565,25 @@ export const SabrinaInterface: React.FC = () => {
   }, [user]);
 
   const saveCurrentSession = React.useCallback(async () => {
-    if (transcript.length === 0) return;
+    const currentTranscript = transcriptRef.current;
+    if (currentTranscript.length === 0) return;
 
     const saveLocally = () => {
       const newEcho: SavedEcho = {
         id: Date.now().toString(),
         timestamp: new Date().toLocaleString(),
-        transcript: [...transcript],
+        transcript: [...currentTranscript],
       };
 
-      const updatedHistory = [newEcho, ...history].slice(0, 50);
-      setHistory(updatedHistory);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedHistory));
+      setHistory(prev => {
+        const updatedHistory = [newEcho, ...prev].slice(0, 50);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedHistory));
+        } catch (e) {
+          console.warn("Local storage save error:", e);
+        }
+        return updatedHistory;
+      });
       
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
@@ -569,7 +594,7 @@ export const SabrinaInterface: React.FC = () => {
         await addDoc(collection(db, 'echoes'), {
           userId: user.uid,
           timestamp: serverTimestamp(),
-          transcript: [...transcript],
+          transcript: [...currentTranscript],
         });
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 2000);
@@ -580,13 +605,17 @@ export const SabrinaInterface: React.FC = () => {
     } else {
       saveLocally();
     }
-  }, [transcript, history, user]);
+  }, [user]);
 
   const deleteEcho = async (id: string) => {
     const deleteLocally = () => {
-      const updated = history.filter(echo => echo.id !== id);
-      setHistory(updated);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      setHistory(prev => {
+        const updated = prev.filter(echo => echo.id !== id);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+        } catch (e) {}
+        return updated;
+      });
     };
 
     if (user) {
@@ -677,12 +706,18 @@ export const SabrinaInterface: React.FC = () => {
     });
   };
 
-  // Auto-save when connection is lost unexpectedly
+  // Auto-save once when an active connection ends
   React.useEffect(() => {
-    if (!isConnected && !isConnecting && transcript.length > 0) {
-      saveCurrentSession();
+    if (isConnected) {
+      wasConnectedRef.current = true;
+    } else if (wasConnectedRef.current && !isConnecting) {
+      wasConnectedRef.current = false;
+      if (transcript.length > 0 && transcript.length !== lastSavedLengthRef.current) {
+        lastSavedLengthRef.current = transcript.length;
+        saveCurrentSession();
+      }
     }
-  }, [isConnected, isConnecting, transcript, saveCurrentSession]);
+  }, [isConnected, isConnecting, transcript.length, saveCurrentSession]);
 
   const handleSendText = (e: React.FormEvent) => {
     e.preventDefault();

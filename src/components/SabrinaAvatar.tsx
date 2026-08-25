@@ -22,6 +22,7 @@ export const SabrinaAvatar: React.FC<SabrinaAvatarProps> = ({
   activeCue,
   isFlashback = false
 }) => {
+  const [avatarSrc, setAvatarSrc] = useState<string>(sabrinaPortrait);
   const [isBlinking, setIsBlinking] = useState(false);
   const [headPose, setHeadPose] = useState<{ rotate: number; x: number; y: number; scale: number }>({
     rotate: 0,
@@ -144,9 +145,12 @@ export const SabrinaAvatar: React.FC<SabrinaAvatarProps> = ({
           >
             {/* Photorealistic Portrait Base */}
             <img
-              src={sabrinaPortrait}
+              src={avatarSrc}
               alt="Sabrina Avatar"
               referrerPolicy="no-referrer"
+              onError={() => {
+                setAvatarSrc('https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=800&auto=format&fit=crop');
+              }}
               className={`w-full h-full object-cover object-top transition-all duration-700 ${
                 mood === 'Hyper-vigilant'
                   ? 'contrast-125 brightness-90 grayscale-[25%]'
