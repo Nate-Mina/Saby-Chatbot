@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Mic, MicOff, Shield, Heart, AlertTriangle, MessageSquare, History, X, Trash2, Clock, LogIn, LogOut, User as UserIcon, Send, Paperclip, Camera, CameraOff, Download, FileText, RefreshCw, Video, Eye, Copy, Check, Pause, Play, Volume2, Calendar, Compass } from 'lucide-react';
+import { Mic, MicOff, Shield, Heart, AlertTriangle, MessageSquare, History, X, Trash2, Clock, LogIn, LogOut, User as UserIcon, Send, Paperclip, Camera, CameraOff, Download, FileText, RefreshCw, Video, Eye, Copy, Check, Pause, Play, Volume2, Calendar, Compass, Brain, Quote } from 'lucide-react';
 import { useLiveAPI, TranscriptEntry } from '../hooks/useLiveAPI';
 import { auth, db, signInWithGoogle, signOut } from '../lib/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -11,6 +11,14 @@ import { ChatHistoryDrawer } from './ChatHistoryDrawer';
 import { GoogleTasksAppointments } from './GoogleTasksAppointments';
 import { googleTasksService, ExtractedAppointment, GoogleTaskItem } from '../services/googleTasksService';
 import { NatalChartDrawer } from './NatalChartDrawer';
+import { EmotionalProgressDrawer } from './EmotionalProgressDrawer';
+import {
+  EmotionalMilestone,
+  loadEmotionalMilestones,
+  saveEmotionalMilestones,
+  resetEmotionalJournal,
+  synthesizeEmotionalProgress
+} from '../services/emotionalProgressService';
 
 const FormattedMessageText: React.FC<{ text: string; isUser: boolean }> = ({ text, isUser }) => {
   if (isUser) {
@@ -356,6 +364,9 @@ export const SabrinaInterface: React.FC = () => {
   const [showSong, setShowSong] = React.useState(false);
   const [showHistory, setShowHistory] = React.useState(false);
   const [showNatalChart, setShowNatalChart] = React.useState(false);
+  const [showEmotionalProgress, setShowEmotionalProgress] = React.useState(false);
+  const [emotionalMilestones, setEmotionalMilestones] = React.useState<EmotionalMilestone[]>(() => loadEmotionalMilestones());
+  const [isReflecting, setIsReflecting] = React.useState(false);
   const [history, setHistory] = React.useState<SavedEcho[]>([]);
   const [detectedAppointment, setDetectedAppointment] = React.useState<ExtractedAppointment | null>(null);
   const processedAppointmentIndexRef = React.useRef<number>(-1);
@@ -665,6 +676,110 @@ export const SabrinaInterface: React.FC = () => {
       }
     }
   }, [transcript]);
+
+  // Periodic Summarization of Key Emotional Moments
+  const isSynthesizingRef = React.useRef<boolean>(false);
+  const lastSummarizedCountRef = React.useRef<number>(0);
+  const lastSummarizedTrustRef = React.useRef<number>(40);
+  const turnCounterRef = React.useRef<number>(0);
+
+  // Periodically summarize when:
+  // 1. At least 3 new transcript messages have arrived AND
+  // 2. Either a significant trust shift occurred (|trustDelta| >= 10) OR >= 4 messages passed since last summary
+  React.useEffect(() => {
+    if (transcript.length < 2) return;
+    if (isSynthesizingRef.current) return;
+
+    const diff = transcript.length - lastSummarizedCountRef.current;
+    const trustDiff = Math.abs(trustLevel - lastSummarizedTrustRef.current);
+    const hasSignificantTrustShift = trustDiff >= 10;
+    const hasPeriodicTurnInterval = diff >= 4;
+
+    if (!hasSignificantTrustShift && !hasPeriodicTurnInterval) return;
+
+    // Check that the last message is from the model (so the exchange has completed)
+    const lastMsg = transcript[transcript.length - 1];
+    if (lastMsg.role !== 'model' && diff < 6) return;
+
+    isSynthesizingRef.current = true;
+    lastSummarizedCountRef.current = transcript.length;
+    turnCounterRef.current += 1;
+
+    const currentTurn = turnCounterRef.current;
+    const windowToAnalyze = transcript.slice(Math.max(0, transcript.length - 6));
+
+    synthesizeEmotionalProgress(
+      windowToAnalyze,
+      trustLevel,
+      lastSummarizedTrustRef.current,
+      mood,
+      currentTurn
+    )
+      .then((newMilestone) => {
+        if (newMilestone) {
+          lastSummarizedTrustRef.current = trustLevel;
+          setEmotionalMilestones((prev) => {
+            const updated = [newMilestone, ...prev];
+            saveEmotionalMilestones(updated);
+            return updated;
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn('Periodic emotional synthesis error:', err);
+      })
+      .finally(() => {
+        isSynthesizingRef.current = false;
+      });
+  }, [transcript, trustLevel, mood]);
+
+  const handleManualReflect = React.useCallback(async () => {
+    setIsReflecting(true);
+    try {
+      turnCounterRef.current += 1;
+      const windowToAnalyze =
+        transcript.length > 0
+          ? transcript.slice(Math.max(0, transcript.length - 6))
+          : [
+              {
+                role: 'user',
+                text: "Hey Sabrina, I'm right here with you. Take your time, there's no pressure or hidden motive."
+              } as TranscriptEntry,
+              {
+                role: 'model',
+                text: "*looks down at her hands, shifting slightly* I keep waiting for you to get frustrated with how guarded I am... but you haven't yet."
+              } as TranscriptEntry
+            ];
+
+      const newMilestone = await synthesizeEmotionalProgress(
+        windowToAnalyze,
+        trustLevel,
+        lastSummarizedTrustRef.current,
+        mood,
+        turnCounterRef.current
+      );
+
+      if (newMilestone) {
+        lastSummarizedTrustRef.current = trustLevel;
+        setEmotionalMilestones((prev) => {
+          const updated = [newMilestone, ...prev];
+          saveEmotionalMilestones(updated);
+          return updated;
+        });
+      }
+    } catch (e) {
+      console.warn('Manual reflection error:', e);
+    } finally {
+      setIsReflecting(false);
+    }
+  }, [transcript, trustLevel, mood]);
+
+  const handleClearMilestones = React.useCallback(() => {
+    const baseline = resetEmotionalJournal();
+    setEmotionalMilestones(baseline);
+    lastSummarizedCountRef.current = 0;
+    lastSummarizedTrustRef.current = 40;
+  }, []);
 
   const handleProbeClick = (text: string) => {
     sendText(text);
@@ -1022,6 +1137,19 @@ export const SabrinaInterface: React.FC = () => {
             )
           )}
           <button 
+            onClick={() => setShowEmotionalProgress(true)}
+            className="flex items-center gap-2 text-[10px] uppercase tracking-[0.2em] font-mono opacity-80 hover:opacity-100 transition-opacity cursor-pointer bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-xl border border-white/10 relative"
+            title="View Sabrina's Evolving Perspective & Emotional Progress"
+          >
+            <Brain className="w-4 h-4 text-[#ff8040]" />
+            <span className="hidden sm:inline">Evolving Perspective</span>
+            {emotionalMilestones.length > 0 && (
+              <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-[#ff4e00]/20 text-[#ffaa80] border border-[#ff4e00]/40 font-bold">
+                {emotionalMilestones.length}
+              </span>
+            )}
+          </button>
+          <button 
             onClick={() => setShowNatalChart(true)}
             className="flex items-center gap-2 text-[10px] uppercase tracking-[0.2em] font-mono opacity-60 hover:opacity-100 transition-opacity cursor-pointer bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-xl border border-white/10"
             title="View Sabrina's Astrolabe Natal Blueprint (Rochester, NY)"
@@ -1307,6 +1435,26 @@ export const SabrinaInterface: React.FC = () => {
                       {trustLevel >= 75 ? 'Deep Trust' : trustLevel >= 50 ? 'Starting to Trust' : trustLevel >= 30 ? 'Low Guard' : 'High Alert / Distrust'}
                     </span>
                   </div>
+
+                  {/* Latest Evolving Perspective Callout */}
+                  {emotionalMilestones.length > 0 && (
+                    <button
+                      onClick={() => setShowEmotionalProgress(true)}
+                      className="mt-1 pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-left group cursor-pointer hover:bg-white/[0.04] p-2 rounded-xl transition-all"
+                      title="Open full Emotional Progress & Perspective Journal"
+                    >
+                      <div className="flex items-center gap-2 overflow-hidden min-w-0">
+                        <Quote className="w-3.5 h-3.5 text-[#ff4e00] shrink-0" />
+                        <span className="text-[10px] font-mono text-white/50 shrink-0">Sabrina's Mind:</span>
+                        <span className="text-[11px] font-serif italic text-amber-200/90 truncate">
+                          "{emotionalMilestones[0].sabrinasPerspective}"
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono text-[#ff8040] group-hover:underline flex items-center gap-1 shrink-0 font-medium">
+                        Perspective Journal ({emotionalMilestones.length}) →
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Detected Appointment Confirmation Box */}
@@ -1679,6 +1827,18 @@ export const SabrinaInterface: React.FC = () => {
               setInputText(promptText);
               sendText(promptText);
             }}
+          />
+
+          {/* Sabrina's Evolving Perspective & Emotional Progress Drawer */}
+          <EmotionalProgressDrawer
+            isOpen={showEmotionalProgress}
+            onClose={() => setShowEmotionalProgress(false)}
+            milestones={emotionalMilestones}
+            currentTrust={trustLevel}
+            currentMood={mood}
+            onManualReflect={handleManualReflect}
+            onClearMilestones={handleClearMilestones}
+            isReflecting={isReflecting}
           />
 
           {error && (
