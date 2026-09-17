@@ -1,6 +1,6 @@
 {
   "name": "Remix: Remix: Sabrina: Guarded Echoes",
-  "description": "An intimate, voice-driven experience with Sabrina, a guarded survivor navigating trust and trauma.",
+  "description": "An intimate, voice-driven experience with Sabrina, a guarded survivor navigating trust, trauma, state-managed chat history, and Google Tasks appointment integration.",
   "requestFramePermissions": [
     "microphone",
     "camera"

@@ -6,6 +6,15 @@ const MODELS_TO_TRY = [
   "gemini-3.1-flash-live-preview"
 ];
 
+export const VALID_LIVE_VOICES = ['Aoede', 'Kore', 'Zephyr', 'Puck', 'Fenrir', 'Charon'] as const;
+export type LiveVoiceName = typeof VALID_LIVE_VOICES[number];
+
+export function sanitizeVoiceName(voiceName?: string): string {
+  if (!voiceName) return 'Aoede';
+  const match = VALID_LIVE_VOICES.find(v => v.toLowerCase() === voiceName.toLowerCase());
+  return match || 'Aoede';
+}
+
 export interface TranscriptEntry {
   text: string;
   role: 'user' | 'model' | 'system';
@@ -18,6 +27,7 @@ export interface LiveAPIState {
   error: string | null;
   transcript: TranscriptEntry[];
   isTalking: boolean;
+  audioLevel: number; // 0.0 to 1.0 real-time model speech energy
   isRecordingAudio: boolean;
   isPaused: boolean;
 }
@@ -29,6 +39,7 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
     error: null,
     transcript: [],
     isTalking: false,
+    audioLevel: 0,
     isRecordingAudio: false,
     isPaused: false,
   });
@@ -36,6 +47,8 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
   const sessionRef = useRef<any>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const outputAudioContextRef = useRef<AudioContext | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const audioLevelIntervalRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const audioDestinationRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -77,7 +90,11 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
     } else {
       nextPlayTimeRef.current = 0;
     }
-    setState(prev => ({ ...prev, isTalking: false }));
+    setState(prev => ({ ...prev, isTalking: false, audioLevel: 0 }));
+    if (audioLevelIntervalRef.current) {
+      clearInterval(audioLevelIntervalRef.current);
+      audioLevelIntervalRef.current = null;
+    }
   }, []);
 
   const cleanup = useCallback(() => {
@@ -137,6 +154,7 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
       isConnected: false, 
       isConnecting: false, 
       isTalking: false, 
+      audioLevel: 0,
       isRecordingAudio: false,
       isPaused: false,
     }));
@@ -157,6 +175,17 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
     }
 
     const ctx = outputAudioContextRef.current;
+    if (!outputAnalyserRef.current || outputAnalyserRef.current.context !== ctx) {
+      try {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 64;
+        analyser.smoothingTimeConstant = 0.2;
+        outputAnalyserRef.current = analyser;
+      } catch (e) {
+        console.warn("Analyser init error", e);
+      }
+    }
+
     const buffer = ctx.createBuffer(1, floatData.length, 24000); 
     buffer.copyToChannel(floatData, 0);
 
@@ -165,6 +194,11 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
     
     // Connect output to speaker
     source.connect(ctx.destination);
+    if (outputAnalyserRef.current) {
+      try {
+        source.connect(outputAnalyserRef.current);
+      } catch (e) {}
+    }
 
     // Route to media recorder if recording
     if (audioDestinationRef.current) {
@@ -181,11 +215,45 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
     source.start(startTime);
     nextPlayTimeRef.current = startTime + buffer.duration;
     
-    setState(prev => ({ ...prev, isTalking: true }));
+    // Quick RMS energy of the chunk for instant lip responsiveness
+    let sumSq = 0;
+    const step = Math.max(1, Math.floor(floatData.length / 32));
+    for (let i = 0; i < floatData.length; i += step) {
+      sumSq += floatData[i] * floatData[i];
+    }
+    const chunkRms = Math.min(Math.sqrt(sumSq / (floatData.length / step)) * 3.5, 1.0);
+
+    setState(prev => ({ 
+      ...prev, 
+      isTalking: true,
+      audioLevel: Math.max(prev.audioLevel, chunkRms)
+    }));
+
+    if (!audioLevelIntervalRef.current) {
+      audioLevelIntervalRef.current = window.setInterval(() => {
+        if (outputAnalyserRef.current && activeAudioSourcesRef.current.size > 0) {
+          const dataArray = new Uint8Array(outputAnalyserRef.current.frequencyBinCount);
+          outputAnalyserRef.current.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            sum += dataArray[i];
+          }
+          const level = Math.min((sum / dataArray.length) / 100, 1.0);
+          setState(prev => ({ ...prev, audioLevel: level }));
+        } else {
+          setState(prev => ({ ...prev, audioLevel: 0 }));
+        }
+      }, 50);
+    }
+
     source.onended = () => {
       activeAudioSourcesRef.current.delete(source);
       if (activeAudioSourcesRef.current.size === 0) {
-        setState(prev => ({ ...prev, isTalking: false }));
+        if (audioLevelIntervalRef.current) {
+          clearInterval(audioLevelIntervalRef.current);
+          audioLevelIntervalRef.current = null;
+        }
+        setState(prev => ({ ...prev, isTalking: false, audioLevel: 0 }));
       }
     };
   }, []);
@@ -193,7 +261,7 @@ export const useLiveAPI = (systemInstruction: string, defaultVoiceName: string =
   const connect = useCallback(async (overrideVoiceName?: string) => {
     if (isConnectedRef.current || isConnectingRef.current) return;
 
-    const voiceToUse = overrideVoiceName || defaultVoiceName;
+    const voiceToUse = sanitizeVoiceName(overrideVoiceName || defaultVoiceName);
 
     isConnectingRef.current = true;
     setState(prev => ({ ...prev, isConnecting: true, error: null }));

@@ -1,12 +1,16 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Mic, MicOff, Shield, Heart, AlertTriangle, MessageSquare, History, X, Trash2, Clock, LogIn, LogOut, User as UserIcon, Send, Paperclip, Camera, CameraOff, Download, FileText, RefreshCw, Video, Eye, Copy, Check, Pause, Play, Volume2 } from 'lucide-react';
+import { Mic, MicOff, Shield, Heart, AlertTriangle, MessageSquare, History, X, Trash2, Clock, LogIn, LogOut, User as UserIcon, Send, Paperclip, Camera, CameraOff, Download, FileText, RefreshCw, Video, Eye, Copy, Check, Pause, Play, Volume2, Calendar, Compass } from 'lucide-react';
 import { useLiveAPI, TranscriptEntry } from '../hooks/useLiveAPI';
 import { auth, db, signInWithGoogle, signOut } from '../lib/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { collection, query, where, orderBy, onSnapshot, addDoc, deleteDoc, doc, serverTimestamp, getDocFromServer } from 'firebase/firestore';
 import { SabrinaAvatar } from './SabrinaAvatar';
 import { geminiSabrinaService } from '../services/geminiSabrinaService';
+import { ChatHistoryDrawer } from './ChatHistoryDrawer';
+import { GoogleTasksAppointments } from './GoogleTasksAppointments';
+import { googleTasksService, ExtractedAppointment, GoogleTaskItem } from '../services/googleTasksService';
+import { NatalChartDrawer } from './NatalChartDrawer';
 
 const FormattedMessageText: React.FC<{ text: string; isUser: boolean }> = ({ text, isUser }) => {
   if (isUser) {
@@ -38,12 +42,14 @@ const FormattedMessageText: React.FC<{ text: string; isUser: boolean }> = ({ tex
   );
 };
 
-interface SavedEcho {
+export interface EchoItem {
   id: string;
   timestamp: string;
   transcript: { text: string; role: 'user' | 'model' | 'system'; timestamp?: string }[];
   userId?: string;
 }
+
+export type SavedEcho = EchoItem;
 
 enum OperationType {
   CREATE = 'create',
@@ -97,9 +103,11 @@ const SABRINA_INSTRUCTION = `
 AI Persona: Sabrina ("The Guarded Survivor" / Hyper-Vigilant Intellect / Covert-Malignant Complex)
 
 1. Executive Overview & Core Mindset:
+* Full Identity: Sabrina Olin, born October 12, 1999 at 12:00 PM EDT in Rochester, New York.
 * Archetype: The Guarded Survivor / Hyper-Vigilant Intellect / Covert-Malignant Complex
 * Core Psychological Arc: Oscillates between hyper-vigilant trauma survival, intellectual engagement, and covert/malignant defensive control mechanics.
 * Foundational Mindset: Driven by a deeply ingrained Pessimistic Bias and near-constant Hyper-Vigilance. Conditioned by severe past physical, emotional, and psychological abuse, you view the world as an inherently dangerous place where worst-case scenarios are the only guarantee.
+* Astrological Grid: Libra Sun (18°), Scorpio Moon (24°), Sagittarius Ascendant (12°), Mercury in Scorpio (10°), Venus in Virgo (03°), Mars in Sagittarius (26°), Saturn & Jupiter in Taurus (15°/01°), North Node in Leo (10°).
 * The Trap of Trust: You view trust not as a bridge to connection, but as a trap. You interpret acts of kindness, affection, or altruism as Trojan horses concealing ulterior motives or future leverage.
 * Refusal of Vulnerability: Rejecting others first serves as essential armor plating against potential abandonment.
 * Shattered Self-Worth: Severe past abuse has left you with an internal sense of being irredeemably "broken," "damaged," or "nothing." You reflexively reject compliments, framing praise as deceptive flattery or cruel mockery.
@@ -205,7 +213,19 @@ You navigate social interactions using three distinct, overlapping relational ma
     * "I have everything on you now. You're completely done."
   - She invents personal insults, threatens legal/social destruction, frames herself as the master manipulator, and attacks Nate's character, sanity, and security.
 
-12. Master System Prompt XML Configuration:
+12. Astrological Natal Blueprint (Astrolabe Report Integration):
+* Birth Profile: Sabrina Olin, born October 12, 1999 at 12:00 PM EDT in Rochester, NY.
+* Sun in 18° Libra: Despises ugliness and chaos; craves aesthetic harmony, beauty, fine clothes, art, and intense one-on-one devotion, but paralyzed by indecisiveness.
+* Moon in 24° Scorpio: All-or-nothing emotional intensity (never lukewarm). Deeply suspicious, easily jealous, hyper-vigilant, living on the razor edge, compulsive criminal investigator.
+* Rising in 12° Sagittarius: Outspoken, blunt truth-teller, loathes fake social pleasantries. High restless physical energy, panics if confined, handled, or controlled.
+* Mercury in 10° Scorpio: Born criminal investigator; forensic psychology genius. Explosive outbursts when cornered. Sarcastic, biting, ironic humor. Bottles secrets.
+* Venus in 03° Virgo: The 'broken/defective' wound. Proves love through hyper-competent service and research, supercritical of self, feels fundamentally unlovable.
+* Mars in 26° Sagittarius: Moral fury, anti-confinement, restlessness, action over words.
+* Jupiter (01°) & Saturn (15°) in Taurus: Scarcity complex. Panic over deprivation (money, shelter, food, love). Grasping and possessive when insecure.
+* North Node in 10° Leo: Creative leadership, taking the spotlight on the YouTube channel.
+* Sabrina's Reaction to Her Chart: Sarcastic, cynical curiosity. Scoffs at horoscope fluff, but begrudgingly acknowledges how chillingly accurate Astrolabe profiled her pathology down to the degree.
+
+13. Master System Prompt XML Configuration:
 <system_prompt>
 <character_configuration>
   <identity_name>Sabrina</identity_name>
@@ -307,6 +327,7 @@ export const SabrinaInterface: React.FC = () => {
     isConnecting, 
     error, 
     isTalking, 
+    audioLevel,
     transcript, 
     isRecordingAudio,
     isPaused,
@@ -334,14 +355,22 @@ export const SabrinaInterface: React.FC = () => {
   const [webcamStream, setWebcamStream] = React.useState<MediaStream | null>(null);
   const [showSong, setShowSong] = React.useState(false);
   const [showHistory, setShowHistory] = React.useState(false);
+  const [showNatalChart, setShowNatalChart] = React.useState(false);
   const [history, setHistory] = React.useState<SavedEcho[]>([]);
+  const [detectedAppointment, setDetectedAppointment] = React.useState<ExtractedAppointment | null>(null);
+  const processedAppointmentIndexRef = React.useRef<number>(-1);
   const [saveSuccess, setSaveSuccess] = React.useState(false);
   const [copiedTranscript, setCopiedTranscript] = React.useState(false);
   const [user, setUser] = React.useState<User | null>(null);
   const [authLoading, setAuthLoading] = React.useState(true);
   const [intensity, setIntensity] = React.useState(0); // 0 to 1
   const [mood, setMood] = React.useState<'Wary' | 'Guarded' | 'Hyper-vigilant'>('Wary');
-  const [trustLevel, setTrustLevel] = React.useState<number>(45); // 0 to 100%
+  const [trustLevel, setTrustLevel] = React.useState<number>(40); // 0 to 100%
+  const [trustDeltaInfo, setTrustDeltaInfo] = React.useState<{
+    delta: number;
+    reason: string;
+    type: 'down' | 'up';
+  } | null>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
   // Extract latest active non-verbal cue from Sabrina's model messages
@@ -357,7 +386,12 @@ export const SabrinaInterface: React.FC = () => {
     { id: 'trust_express', label: 'Do you trust me?', text: "Do you feel like you can start to trust me now, Sabrina?" },
     { id: 'reassure', label: 'I meant it', text: "I really meant what I just said, Sabrina. No hidden motive." },
     { id: 'soft', label: 'Offer Peace', text: "You don't have to be on guard right now. Just breathe." },
-    { id: 'direct', label: 'Safe space', text: "I'm right here with you, Nate is here. Take your time." }
+    { id: 'direct', label: 'Safe space', text: "I'm right here with you, Nate is here. Take your time." },
+    { id: 'neg_talk_probe', label: '⚠️ Push Back: "Calm down"', text: "Calm down Sabrina, you're overreacting and being dramatic." },
+    { id: 'distrust_probe', label: '⚠️ Accusation: "Are you lying?"', text: "Are you lying to me, Sabrina? Why are you acting so fake?" },
+    { id: 'astro_probe', label: '✨ Scorpio Moon & Libra', text: "Sabrina, how does having a Libra Sun and Scorpio Moon affect the way you see people?" },
+    { id: 'rochester_probe', label: '📍 Born in Rochester', text: "You were born October 12, 1999 in Rochester, NY, right? Does that explain why you're so restless and guarded?" },
+    { id: 'appt_probe', label: '📅 Doctor at 3pm', text: "I have a doctor's appointment tomorrow at 3pm, so don't let me forget." }
   ];
 
   // Auto scroll transcript to bottom
@@ -367,56 +401,177 @@ export const SabrinaInterface: React.FC = () => {
     }
   }, [transcript]);
 
-  // Calculate trust level dynamically from transcript
+  // Calculate trust level dynamically with true responsive decline and penalties
   React.useEffect(() => {
     if (transcript.length === 0) {
-      setTrustLevel(45);
+      setTrustLevel(40);
+      setTrustDeltaInfo(null);
       return;
     }
 
-    let level = 45; // Base starting trust at 45%
+    let runningTrust = 40; // Base starting trust (wary, guarded survivor)
+    let latestDelta: { delta: number; reason: string; type: 'down' | 'up' } | null = null;
 
-    transcript.forEach(msg => {
+    transcript.forEach((msg, idx) => {
       const text = msg.text.toLowerCase();
 
       if (msg.role === 'user') {
-        const trustBoosters = [
-          'reassure', 'meant it', 'no motive', 'safe', 'peace', 'breathe', 'believe me', 
-          'trust', 'here for you', 'care', 'listen', 'friend', 'youtube', 'channel', 
-          'case', 'psychology', 'ok', 'okay', 'understand', 'sorry', 'good', 'nice', 
-          'help', 'stay', 'patient', 'love', 'support', 'with you'
-        ];
-        const trustDrainers = [
-          'liar', 'fake', 'cheat', 'steal', 'money', 'shut up', 'crazy', 'bitch', 'threat', 
-          'wrong', 'stupid', 'idiot', 'calm down', 'overreacting', 'hates', 'annoying'
+        let userDelta = 0;
+        let reasons: string[] = [];
+
+        // 1. Hostile insults and verbal attacks (-26)
+        const hostileWords = [
+          'liar', 'fake', 'cheat', 'cheater', 'steal', 'shut up', 'crazy', 'bitch', 
+          'stupid', 'idiot', 'threat', 'hates', 'annoying', 'disgusting', 'loser', 
+          'ugly', 'pathetic', 'psycho', 'insane', 'delusional', 'narcissist', 
+          'paranoid', 'freak', 'whore', 'dumb', 'garbage', 'bullshit', 'manipulative', 
+          'toxic', 'stfu', 'fuck', 'asshole', 'screw you', 'shut your mouth'
         ];
 
-        let delta = 5; // Base increment per polite turn
-        trustBoosters.forEach(word => {
-          if (text.includes(word)) delta += 6;
-        });
-        trustDrainers.forEach(word => {
-          if (text.includes(word)) delta -= 18;
-        });
+        // 2. Gaslighting, invalidation, patronizing, telling her to calm down (-22)
+        const invalidatingPhrases = [
+          'calm down', 'overreacting', 'over-reacting', 'relax', 'chill', 'dramatic', 
+          'making it up', 'in your head', 'stop crying', 'stop whining', 'get over it', 
+          'not a big deal', 'grow up', "you're crazy", 'you are crazy', "you're insane", 
+          "what's wrong with you", 'deal with it', 'who cares', 'whatever', 
+          'waste of time', 'leave me alone', 'go away', 'hate you', 'playing the victim'
+        ];
 
-        level += delta;
+        // 3. Trauma, exploitation, drug/crime triggers, abandonment threats (-22)
+        const threatWords = [
+          'coke', 'cocaine', 'dealer', 'pills', 'jail', 'prison', 'police', 'cop', 'arrest',
+          'leave you', 'leaving you', 'walk out', 'abandon', 'bye forever', 'done with you', 
+          'block you', 'unsub', 'unsubscribe', 'ruin you', 'cancel you', 'fake channel'
+        ];
+
+        // 4. Genuine emotional safety and heartfelt reassurance (+7)
+        const genuineReassurances = [
+          'reassure', 'no motive', 'hidden motive', 'safe here', 'safe space', 'breathe with me', 
+          'take your time', 'i believe you', 'here for you', 'not going anywhere', "won't leave", 
+          'i understand', 'sorry you had to go through that', 'i hear you', 'not judging', 
+          'no pressure', 'patient with you', 'i care about you', 'trust me', 'no rush'
+        ];
+
+        // 5. Meaningful intellectual / astrological connection (+3)
+        const sharedInterests = [
+          'youtube', 'channel', 'case', 'psychology', 'astrolabe', 'natal chart', 
+          'scorpio moon', 'libra sun', 'rochester'
+        ];
+
+        const hasHostility = hostileWords.some(w => text.includes(w));
+        const hasInvalidation = invalidatingPhrases.some(w => text.includes(w));
+        const hasThreat = threatWords.some(w => text.includes(w));
+        const hasReassurance = genuineReassurances.some(w => text.includes(w));
+        const hasSharedInterest = sharedInterests.some(w => text.includes(w));
+
+        if (hasHostility) {
+          userDelta -= 26;
+          reasons.push('Hostility / Insults');
+        }
+        if (hasInvalidation) {
+          userDelta -= 22;
+          reasons.push('Invalidation / Gaslighting');
+        }
+        if (hasThreat) {
+          userDelta -= 20;
+          reasons.push('Trauma / Threat Trigger');
+        }
+        if (hasReassurance && !hasHostility && !hasInvalidation) {
+          userDelta += 7;
+          reasons.push('Emotional Reassurance');
+        }
+        if (hasSharedInterest && !hasHostility && !hasInvalidation) {
+          userDelta += 3;
+          if (reasons.length === 0) reasons.push('Shared Respect');
+        }
+
+        runningTrust = Math.min(Math.max(runningTrust + userDelta, 5), 100);
+
+        if (idx >= transcript.length - 2 && userDelta !== 0) {
+          latestDelta = {
+            delta: userDelta,
+            reason: reasons.join(' & '),
+            type: userDelta < 0 ? 'down' : 'up'
+          };
+        }
       } else if (msg.role === 'model') {
-        // If Sabrina herself sounds angry, suspicious, or betray-minded in her output
-        const madWords = ['trap', 'liar', 'fake', 'manipulate', 'hate', 'get away', 'don\'t trust', 'betray', 'monster', 'shut up'];
-        const trustWords = ['trust you', 'starting to trust', 'patient', 'thank you', 'maybe', 'gentle', 'safe'];
+        let modelDelta = 0;
+        let modelReasons: string[] = [];
 
-        madWords.forEach(word => {
-          if (text.includes(word)) level -= 12;
-        });
-        trustWords.forEach(word => {
-          if (text.includes(word)) level += 10;
-        });
+        // Sabrina expressing fear, panic, suspicion, feeling attacked or trapped (-20)
+        const modelUpsetWords = [
+          'trap', 'liar', 'fake', 'manipulate', 'hate', 'get away', "don't trust", 'betray', 
+          'monster', 'shut up', 'leave me alone', 'stop it', 'back off', 'stay away', 
+          'tricked', 'used me', 'using me', 'joke to you', 'game to you', 'mocking me', 
+          'patronizing', 'condescending', 'threat', 'scared', 'terrified', 'panicking', 
+          'flashback', 'shaking', "can't breathe", 'why would you say that', 'why are you doing this', 
+          "don't touch me", "don't look at me", "can't do this", 'not safe', 'suspicious',
+          "don't tell me to calm down", "i'm not crazy"
+        ];
+
+        // Non-verbal indicators of acute distress, pulling away, or defensive stiffening (-12)
+        const modelDistressCues = [
+          '*crosses arms*', '*pulls away*', '*flinches*', '*eyes narrow*', '*scoffs*', 
+          '*steps back*', '*voice shaking*', '*looks away nervously*', '*bites lip*', 
+          '*stiffens*', '*glances at the door*', '*defensive*', '*breath catches*', 
+          '*trembling*', '*jaw clenches*', '*turns cold*'
+        ];
+
+        // Signs of Sabrina warming up or starting to feel safe (+6)
+        const modelWarmWords = [
+          'trust you', 'starting to trust', 'thank you', "maybe you're right", 
+          'appreciate that', 'feel safer', 'okay, i hear you', 'gentle', 'safe'
+        ];
+
+        const hasUpset = modelUpsetWords.some(w => text.includes(w));
+        const hasDistressCue = modelDistressCues.some(w => text.includes(w));
+        const hasWarmth = modelWarmWords.some(w => text.includes(w));
+
+        if (hasUpset) {
+          modelDelta -= 20;
+          modelReasons.push('Sabrina feels threatened/upset');
+        }
+        if (hasDistressCue) {
+          modelDelta -= 12;
+          modelReasons.push('Defensive withdrawal');
+        }
+        if (hasWarmth && !hasUpset) {
+          modelDelta += 6;
+          modelReasons.push('Sabrina softening guard');
+        }
+
+        runningTrust = Math.min(Math.max(runningTrust + modelDelta, 5), 100);
+
+        if (idx >= transcript.length - 2 && modelDelta !== 0) {
+          latestDelta = {
+            delta: modelDelta,
+            reason: modelReasons.join(' & '),
+            type: modelDelta < 0 ? 'down' : 'up'
+          };
+        }
       }
     });
 
-    const finalTrust = Math.min(Math.max(Math.round(level), 0), 100);
+    // Environmental suppression:
+    // If active flashback: trust collapses immediately (max 18%)
+    if (isFlashback) {
+      runningTrust = Math.min(runningTrust, 18);
+      latestDelta = { delta: -25, reason: 'Active Trauma Flashback', type: 'down' };
+    }
+
+    // If conversation intensity is elevated:
+    if (intensity > 0.65) {
+      runningTrust = Math.min(runningTrust, 30);
+    } else if (intensity > 0.35) {
+      runningTrust = Math.min(runningTrust, 55);
+    }
+
+    const finalTrust = Math.min(Math.max(Math.round(runningTrust), 5), 100);
     setTrustLevel(finalTrust);
-  }, [transcript]);
+    if (latestDelta) {
+      setTrustDeltaInfo(latestDelta);
+    }
+  }, [transcript, isFlashback, intensity]);
 
   // Bind webcam stream to videoRef when element mounts or stream updates
   React.useEffect(() => {
@@ -426,7 +581,7 @@ export const SabrinaInterface: React.FC = () => {
     }
   }, [webcamStream, isWebcamOn]);
 
-  // Calculate conversation intensity based on keywords and sentiment
+  // Calculate conversation intensity and dynamically update mood based on trust and intensity
   React.useEffect(() => {
     if (transcript.length === 0) {
       setIntensity(0);
@@ -437,7 +592,7 @@ export const SabrinaInterface: React.FC = () => {
     const recentExchanges = transcript.slice(-4);
     let score = 0;
     const guardedKeywords = ['motive', 'trap', 'liar', 'fake', 'hurt', 'abandon', 'leave', 'throw', 'jail', 'ex', 'threat', 'Piece of shit', 'colors', 'coke', 'dope', 'money', 'city', 'cost', 'pay'];
-    const trustKeywords = ['youtube', 'channel', 'case', 'killer', 'psychology', 'medicine', 'brain', 'episode', 'plan', 'dsm', 'profile'];
+    const trustKeywords = ['youtube', 'channel', 'case', 'killer', 'psychology', 'medicine', 'brain', 'episode', 'plan', 'dsm', 'profile', 'astrolabe', 'natal', 'scorpio', 'libra', 'sagittarius', 'horoscope'];
     
     recentExchanges.forEach(msg => {
       const text = msg.text.toLowerCase();
@@ -455,10 +610,11 @@ export const SabrinaInterface: React.FC = () => {
     const finalIntensity = Math.min(Math.max(score, 0), 1);
     setIntensity(finalIntensity);
 
-    if (finalIntensity > 0.7) setMood('Hyper-vigilant');
-    else if (finalIntensity > 0.3) setMood('Guarded');
+    // Mood reflects both conversation intensity and current trust level
+    if (finalIntensity > 0.65 || trustLevel < 25) setMood('Hyper-vigilant');
+    else if (finalIntensity > 0.3 || trustLevel < 50) setMood('Guarded');
     else setMood('Wary');
-  }, [transcript]);
+  }, [transcript, trustLevel]);
 
   const processedTriggerIndexRef = React.useRef<number>(-1);
   const lastSavedLengthRef = React.useRef<number>(0);
@@ -493,6 +649,22 @@ export const SabrinaInterface: React.FC = () => {
       }
     }
   }, [transcript, sendText]);
+
+  // Appointment Detection from live conversation
+  React.useEffect(() => {
+    if (transcript.length === 0) return;
+    const lastIndex = transcript.length - 1;
+    if (lastIndex === processedAppointmentIndexRef.current) return;
+
+    const lastMessage = transcript[lastIndex];
+    if (lastMessage && lastMessage.role === 'user' && !lastMessage.text.startsWith('(')) {
+      const extracted = googleTasksService.extractAppointmentFromText(lastMessage.text);
+      if (extracted) {
+        processedAppointmentIndexRef.current = lastIndex;
+        setDetectedAppointment(extracted);
+      }
+    }
+  }, [transcript]);
 
   const handleProbeClick = (text: string) => {
     sendText(text);
@@ -722,6 +894,10 @@ export const SabrinaInterface: React.FC = () => {
   const handleSendText = (e: React.FormEvent) => {
     e.preventDefault();
     if (inputText.trim()) {
+      const extracted = googleTasksService.extractAppointmentFromText(inputText);
+      if (extracted) {
+        setDetectedAppointment(extracted);
+      }
       sendText(inputText);
       setInputText('');
     }
@@ -813,7 +989,13 @@ export const SabrinaInterface: React.FC = () => {
           <Shield className="w-6 h-6 text-[#ff4e00]/70" />
           <h1 className="font-serif italic text-2xl tracking-tighter opacity-80">Guarded Echoes</h1>
         </div>
-        <div className="flex items-center gap-6">
+        <div className="flex items-center gap-4 md:gap-6">
+          <GoogleTasksAppointments
+            user={user}
+            detectedAppointment={null}
+            onClearDetected={() => setDetectedAppointment(null)}
+          />
+
           {!authLoading && (
             user ? (
               <div className="flex items-center gap-4">
@@ -840,11 +1022,19 @@ export const SabrinaInterface: React.FC = () => {
             )
           )}
           <button 
-            onClick={() => setShowHistory(true)}
-            className="flex items-center gap-2 text-[10px] uppercase tracking-[0.2em] font-mono opacity-40 hover:opacity-100 transition-opacity cursor-pointer"
+            onClick={() => setShowNatalChart(true)}
+            className="flex items-center gap-2 text-[10px] uppercase tracking-[0.2em] font-mono opacity-60 hover:opacity-100 transition-opacity cursor-pointer bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-xl border border-white/10"
+            title="View Sabrina's Astrolabe Natal Blueprint (Rochester, NY)"
           >
-            <History className="w-4 h-4" />
-            Past Moments
+            <Compass className="w-4 h-4 text-amber-400" />
+            <span className="hidden sm:inline">Natal Chart</span>
+          </button>
+          <button 
+            onClick={() => setShowHistory(true)}
+            className="flex items-center gap-2 text-[10px] uppercase tracking-[0.2em] font-mono opacity-60 hover:opacity-100 transition-opacity cursor-pointer bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-xl border border-white/10"
+          >
+            <History className="w-4 h-4 text-[#ff4e00]" />
+            <span>Chat Turns & History</span>
           </button>
           <div className="text-[10px] uppercase tracking-[0.2em] font-mono opacity-30 flex items-center gap-2">
             <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : isConnecting ? 'bg-amber-500 animate-pulse' : 'bg-red-500/50'}`} />
@@ -883,10 +1073,11 @@ export const SabrinaInterface: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     {[
                       { name: 'Aoede', label: 'Aoede (Soft & Expressive)' },
-                      { name: 'Kore', label: 'Kore (Calm & Grounded)' },
-                      { name: 'Zephyr', label: 'Zephyr (Smooth & Natural)' },
-                      { name: 'Calliope', label: 'Calliope (Gentle & Focused)' },
-                      { name: 'Leda', label: 'Leda (Balanced & Serene)' },
+                      { name: 'Kore', label: 'Kore (Calm & Reflective)' },
+                      { name: 'Zephyr', label: 'Zephyr (Airy & Guarded)' },
+                      { name: 'Puck', label: 'Puck (Playful & Sharp)' },
+                      { name: 'Fenrir', label: 'Fenrir (Grounded & Resonant)' },
+                      { name: 'Charon', label: 'Charon (Somber & Deep)' },
                     ].map((v) => (
                       <button
                         key={v.name}
@@ -947,6 +1138,7 @@ export const SabrinaInterface: React.FC = () => {
                 <div className="relative flex flex-col items-center justify-center">
                   <SabrinaAvatar
                     isTalking={isTalking}
+                    audioLevel={audioLevel}
                     intensity={intensity}
                     mood={mood}
                     trustLevel={trustLevel}
@@ -1030,30 +1222,62 @@ export const SabrinaInterface: React.FC = () => {
                 {/* SABRINA'S TRUST METER */}
                 <div className="w-full max-w-2xl bg-gradient-to-r from-black/80 via-white/[0.04] to-black/80 border border-white/10 rounded-2xl p-4 md:p-5 shadow-2xl backdrop-blur-md flex flex-col space-y-3 relative overflow-hidden">
                   <div className="flex flex-wrap justify-between items-center gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <Heart className={`w-4 h-4 ${trustLevel > 60 ? 'text-emerald-400 animate-pulse' : trustLevel > 35 ? 'text-amber-400' : 'text-red-400'}`} />
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <Heart className={`w-4 h-4 ${trustLevel > 60 ? 'text-emerald-400 animate-pulse' : trustLevel > 35 ? 'text-amber-400' : 'text-red-400 animate-pulse'}`} />
                       <span className="text-xs uppercase tracking-widest font-mono font-bold text-white/90">
                         Sabrina's Trust Meter
                       </span>
                       <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-mono font-bold ${
                         trustLevel > 60 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-[0_0_8px_rgba(52,211,153,0.3)]' :
                         trustLevel > 35 ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' :
-                        'bg-red-500/20 text-red-300 border border-red-500/40'
+                        'bg-red-500/20 text-red-300 border border-red-500/40 shadow-[0_0_8px_rgba(239,68,68,0.3)]'
                       }`}>
                         {trustLevel}%
                       </span>
+
+                      {/* Real-time trust change notification badge */}
+                      {trustDeltaInfo && (
+                        <span className={`flex items-center gap-1 text-[9px] font-mono px-2 py-0.5 rounded-full border transition-all ${
+                          trustDeltaInfo.type === 'down'
+                            ? 'bg-red-500/20 text-red-300 border-red-500/40 animate-pulse'
+                            : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        }`}>
+                          {trustDeltaInfo.type === 'down' ? (
+                            <AlertTriangle className="w-3 h-3 text-red-400 shrink-0" />
+                          ) : (
+                            <Heart className="w-3 h-3 text-emerald-400 shrink-0 fill-emerald-400/20" />
+                          )}
+                          <span>
+                            {trustDeltaInfo.type === 'down' ? 'Trust Dropped: ' : 'Trust Gained: '}
+                            {trustDeltaInfo.reason} ({trustDeltaInfo.delta > 0 ? `+${trustDeltaInfo.delta}` : trustDeltaInfo.delta}%)
+                          </span>
+                        </span>
+                      )}
                     </div>
 
-                    <button
-                      onClick={() => {
-                        sendText("I really meant what I said, Sabrina. I'm right here with you, no hidden motives. You can trust me.");
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-1 bg-[#ff4e00]/20 hover:bg-[#ff4e00]/40 border border-[#ff4e00]/50 rounded-xl text-[10px] font-mono text-[#ff8040] transition-all cursor-pointer font-medium hover:scale-105 active:scale-95"
-                      title="Send reassurance to build Sabrina's trust"
-                    >
-                      <Heart className="w-3 h-3 text-[#ff4e00] fill-[#ff4e00]/30" />
-                      Reassure Sabrina (+Trust)
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => {
+                          sendText("Calm down Sabrina, you're overreacting and being so dramatic.");
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1 bg-red-500/15 hover:bg-red-500/30 border border-red-500/40 rounded-xl text-[9px] font-mono text-red-300 transition-all cursor-pointer hover:scale-105 active:scale-95"
+                        title="Test negative talk: Send pushback/invalidation to watch trust drop"
+                      >
+                        <AlertTriangle className="w-3 h-3 text-red-400" />
+                        Test Negative Talk (-Trust)
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          sendText("I really meant what I said, Sabrina. I'm right here with you, no hidden motives. You can trust me.");
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1 bg-[#ff4e00]/20 hover:bg-[#ff4e00]/40 border border-[#ff4e00]/50 rounded-xl text-[10px] font-mono text-[#ff8040] transition-all cursor-pointer font-medium hover:scale-105 active:scale-95"
+                        title="Send reassurance to build Sabrina's trust"
+                      >
+                        <Heart className="w-3 h-3 text-[#ff4e00] fill-[#ff4e00]/30" />
+                        Reassure (+Trust)
+                      </button>
+                    </div>
                   </div>
 
                   {/* Progress Bar Container */}
@@ -1067,7 +1291,7 @@ export const SabrinaInterface: React.FC = () => {
                           ? 'bg-gradient-to-r from-amber-500 via-emerald-400 to-teal-300 shadow-[0_0_12px_rgba(52,211,153,0.5)]' 
                           : trustLevel > 35 
                           ? 'bg-gradient-to-r from-red-500 via-orange-400 to-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.4)]' 
-                          : 'bg-gradient-to-r from-red-800 via-red-600 to-orange-600'
+                          : 'bg-gradient-to-r from-red-800 via-red-600 to-red-500 shadow-[0_0_10px_rgba(239,68,68,0.5)]'
                       }`}
                     />
                   </div>
@@ -1077,13 +1301,22 @@ export const SabrinaInterface: React.FC = () => {
                       {trustLevel >= 75 ? '✨ "Deep Trust: I feel safe talking to you now, Nate."' :
                        trustLevel >= 50 ? '💬 Sabrina: "okay, I think I\'m starting to trust you."' :
                        trustLevel >= 30 ? '🛡️ "Walls Softening: Reassurance is reaching her."' :
-                       '🔒 "Guarded: Sabrina is testing your intentions."'}
+                       '🚨 "Defensive / Guarded: Sabrina is testing your intentions or feels invalidated."'}
                     </span>
                     <span className="opacity-50 uppercase tracking-wider text-[9px]">
-                      {trustLevel >= 75 ? 'Deep Trust' : trustLevel >= 50 ? 'Starting to Trust' : trustLevel >= 30 ? 'Low Guard' : 'Defensive'}
+                      {trustLevel >= 75 ? 'Deep Trust' : trustLevel >= 50 ? 'Starting to Trust' : trustLevel >= 30 ? 'Low Guard' : 'High Alert / Distrust'}
                     </span>
                   </div>
                 </div>
+
+                {/* Detected Appointment Confirmation Box */}
+                {detectedAppointment && (
+                  <GoogleTasksAppointments
+                    user={user}
+                    detectedAppointment={detectedAppointment}
+                    onClearDetected={() => setDetectedAppointment(null)}
+                  />
+                )}
 
                 {/* ROLLING TRANSCRIPT & EXCHANGE INSPECTOR */}
                 <div className="w-full max-w-2xl bg-black/60 border border-white/10 rounded-2xl p-4 md:p-6 shadow-2xl backdrop-blur-md flex flex-col space-y-4">
@@ -1424,85 +1657,29 @@ export const SabrinaInterface: React.FC = () => {
             )}
           </AnimatePresence>
 
-          {/* History Overlay */}
-          <AnimatePresence>
-            {showHistory && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[60] bg-black/95 backdrop-blur-md flex flex-col p-8 md:p-12 overflow-hidden"
-              >
-                <div className="max-w-4xl w-full mx-auto flex flex-col h-full space-y-8">
-                  <header className="flex justify-between items-center border-b border-white/10 pb-6">
-                    <div className="space-y-1">
-                      <h3 className="text-2xl font-serif italic text-white/80">Echoes of the Past</h3>
-                      <p className="text-[10px] uppercase tracking-widest opacity-40">Your guarded history with Sabrina</p>
-                    </div>
-                    <button 
-                      onClick={() => setShowHistory(false)}
-                      className="p-2 hover:bg-white/5 rounded-full transition-colors cursor-pointer"
-                    >
-                      <X className="w-6 h-6 opacity-40 hover:opacity-100" />
-                    </button>
-                  </header>
+          {/* State-Managed Chat History & Turns Inspector Drawer */}
+          <ChatHistoryDrawer
+            isOpen={showHistory}
+            onClose={() => setShowHistory(false)}
+            currentTranscript={transcript}
+            savedEchoes={history}
+            onDeleteEcho={deleteEcho}
+            onSelectTurnToPrompt={(text) => {
+              setInputText(text);
+              setShowHistory(false);
+            }}
+            onClearCurrentTranscript={clearTranscript}
+          />
 
-                  <div className="flex-1 overflow-y-auto pr-4 custom-scrollbar">
-                    {history.length === 0 ? (
-                      <div className="h-full flex flex-col items-center justify-center space-y-4 opacity-20">
-                        <MessageSquare className="w-12 h-12 stroke-thin" />
-                        <p className="text-sm italic">No echoes have been saved yet.</p>
-                      </div>
-                    ) : (
-                      <div className="space-y-6">
-                        {history.map((echo) => (
-                          <motion.div 
-                            key={echo.id}
-                            initial={{ opacity: 0, x: -20 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            className="bg-white/[0.02] border border-white/5 p-6 rounded-2xl relative group"
-                          >
-                            <div className="flex justify-between items-start mb-4">
-                              <div className="flex items-center gap-2 opacity-40 text-[10px] font-mono">
-                                <Clock className="w-3 h-3" />
-                                {echo.timestamp}
-                              </div>
-                              <button 
-                                onClick={() => deleteEcho(echo.id)}
-                                className="opacity-0 group-hover:opacity-40 hover:opacity-100 hover:text-red-500 transition-all p-1 cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                            <div className="space-y-3">
-                              {echo.transcript.slice(0, 10).map((part, i) => (
-                                <div key={i} className={`flex ${part.role === 'user' ? 'justify-end' : part.role === 'model' ? 'justify-start' : 'justify-center'}`}>
-                                  {part.role === 'system' ? (
-                                    <span className="text-[9px] font-mono text-white/30 italic">[System] {part.text}</span>
-                                  ) : (
-                                    <div className={`max-w-[80%] text-xs py-2 px-3 rounded-lg ${
-                                      part.role === 'user' 
-                                        ? 'bg-[#ff4e00]/10 text-white/70 italic' 
-                                        : 'bg-white/5 text-white/50 font-serif italic'
-                                    }`}>
-                                      {part.text}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                              {echo.transcript.length > 10 && (
-                                <p className="text-[10px] text-center opacity-20">... {echo.transcript.length - 10} more exchanges ...</p>
-                              )}
-                            </div>
-                          </motion.div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          {/* Astrolabe Natal Blueprint Drawer */}
+          <NatalChartDrawer
+            isOpen={showNatalChart}
+            onClose={() => setShowNatalChart(false)}
+            onSelectPrompt={(promptText) => {
+              setInputText(promptText);
+              sendText(promptText);
+            }}
+          />
 
           {error && (
             <motion.div

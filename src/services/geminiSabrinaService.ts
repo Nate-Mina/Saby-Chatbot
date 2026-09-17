@@ -31,6 +31,9 @@ export function buildSabrinaSystemInstruction(userName = 'Nate', customDirective
   return instruction;
 }
 
+export const VALID_LIVE_VOICES = ['Aoede', 'Kore', 'Zephyr', 'Puck', 'Fenrir', 'Charon'] as const;
+export type LiveVoiceName = typeof VALID_LIVE_VOICES[number];
+
 /**
  * Sabrina Gemini API Service Manager.
  * Handles client initialization, prompt crafting, streaming responses, and Live API configuration.
@@ -128,24 +131,25 @@ class GeminiSabrinaService {
    * Builds the Live API WebSocket session config object with soul.md injected.
    */
   public buildLiveSessionConfig(
-    voiceName = 'Aoede',
-    userName = 'Nate',
-    customDirective?: string
-  ) {
-    const systemInstruction = this.getSystemInstruction(userName, customDirective);
+  voiceName = 'Aoede',
+  userName = 'Nate',
+  customDirective?: string
+) {
+  const sanitizedVoice = VALID_LIVE_VOICES.find(v => v.toLowerCase() === voiceName.toLowerCase()) || 'Aoede';
+  const systemInstruction = this.getSystemInstruction(userName, customDirective);
 
-    return {
-      responseModalities: ['audio'] as ['audio'],
-      speechConfig: {
-        voiceConfig: { prebuiltVoiceConfig: { voiceName } },
-      },
-      systemInstruction: {
-        parts: [{ text: systemInstruction }],
-      },
-      outputAudioTranscription: {},
-      inputAudioTranscription: {},
-    };
-  }
+  return {
+    responseModalities: ['audio'] as ['audio'],
+    speechConfig: {
+      voiceConfig: { prebuiltVoiceConfig: { voiceName: sanitizedVoice } },
+    },
+    systemInstruction: {
+      parts: [{ text: systemInstruction }],
+    },
+    outputAudioTranscription: {},
+    inputAudioTranscription: {},
+  };
+}
 }
 
 export const geminiSabrinaService = new GeminiSabrinaService();
